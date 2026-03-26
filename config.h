@@ -40,10 +40,8 @@
 #define COLOR_OE       A5   // Output Enable (Active Low)
 
 // ============================================================
-//  BLUETOOTH PINS
+//  (No button — fully automatic boot sequence)
 // ============================================================
-#define BT_RX          4    // Receive
-#define BT_TX          13   // Transmit
 
 // ============================================================
 //  MOTOR DEFAULT PARAMETERS (used if EEPROM is empty)
@@ -128,6 +126,15 @@
 #define EEPROM_ADDR_DELAY_BEF   19    // int      (2 bytes)  → address 19-20
 #define EEPROM_ADDR_DELAY_AFT   21    // int      (2 bytes)  → address 21-22
 #define EEPROM_ADDR_BASE_SPEED_R 23   // int      (2 bytes)  → address 23-24
+
+// End-point color storage
+#define EEPROM_ADDR_END_R       33    // int      (2 bytes)
+#define EEPROM_ADDR_END_G       35    // int      (2 bytes)
+#define EEPROM_ADDR_END_B       37    // int      (2 bytes)
+#define EEPROM_ADDR_END_VALID   39    // uint8_t  (1 byte)
+
+// Color match tolerance
+#define COLOR_TOL               25    // ±25 raw counts per channel
 
 // ============================================================
 //  EEPROM HELPER FUNCTIONS

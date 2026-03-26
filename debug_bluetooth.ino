@@ -5,6 +5,11 @@
  * PURPOSE: Configure, test, and run the SLRB maze solver via Serial Monitor.
  *          All calibration values are saved to EEPROM and persist across reboots.
  *
+ * AUTO-START SEQUENCE (no button needed):
+ *   Power on → 5s delay → Record end-color from TCS3200
+ *             → 5s delay → Start SLRB maze solving
+ *   Send P via Serial Monitor to pause at any time.
+ *
  * SERIAL MONITOR: Set baud rate to 115200
  *
  * ─────────────── COMMAND REFERENCE ───────────────
@@ -64,10 +69,14 @@ float wallStop;       // front sensor stop distance (cm)
 int   delayBeforeTurn;
 int   delayAfterTurn;
 
+// End-point color
+int   endR, endG, endB;
+bool  endColorValid = false;
+bool  celebrating   = false;
 
-// Streaming & run state
-bool  sensorStreaming = false;
+// Run state
 bool  isRunningSLRB   = false;
+bool  sensorStreaming  = false;
 unsigned long lastStreamTime = 0;
 const int STREAM_INTERVAL = 400;
 
@@ -80,6 +89,7 @@ void cautionForward(int ms);
 void doTurnLeft();
 void doTurnRight();
 void doUTurn();
+bool endColorSeen();
 void streamSensors();
 void printColorReading();
 void printAllValues();
@@ -88,10 +98,10 @@ void runMotorTest();
 void saveSlrbSettings();
 
 // ============================================================
-//  SETUP
+//  SETUP — Auto-start sequence
 // ============================================================
 void setup() {
-  Serial.begin(9600);  // USB Serial Monitor — set monitor to 115200 baud
+  Serial.begin(115200);
 
   motorsInit();
   sensorsInit();
@@ -100,7 +110,7 @@ void setup() {
   pinMode(LED_PIN, OUTPUT);
   digitalWrite(LED_PIN, LOW);
 
-  // Load settings from EEPROM (direct reads — no PID needed)
+  // Load settings from EEPROM
   uint8_t magic0;
   EEPROM.get(EEPROM_ADDR_MAGIC, magic0);
   int turn90Temp = DEFAULT_TURN_90_DELAY;
@@ -119,7 +129,7 @@ void setup() {
     delayAfterTurn  = DEFAULT_DELAY_AFTER_TURN;
   }
 
-  // Load SLRB-specific settings (separate turn L/R and wallStop)
+  // Load SLRB-specific settings
   uint8_t magic;
   EEPROM.get(EEPROM_ADDR_MAGIC, magic);
   if (magic == EEPROM_MAGIC_BYTE) {
@@ -135,13 +145,47 @@ void setup() {
     wallStop  = DEF_WALL_STOP;
   }
 
-  delay(300);
-
   Serial.println(F("================================"));
   Serial.println(F(" MAZE SOLVER DEBUG — SLRB Mode"));
   Serial.println(F(" 115200 baud | Send H for help"));
   Serial.println(F("================================"));
   printAllValues();
+
+  // ── AUTO-START: 5s → Record Color → 5s → Go ───────────────
+  Serial.println(F("\n[AUTO] Recording end-color in 5 seconds..."));
+  Serial.println(F("       Place sensor over the end-point color!"));
+  digitalWrite(LED_PIN, HIGH);
+  delay(5000);
+
+  // Record color
+  endR = readRed();
+  endG = readGreen();
+  endB = readBlue();
+  endColorValid = true;
+
+  // Save to EEPROM
+  EEPROM.put(EEPROM_ADDR_END_R,     endR);
+  EEPROM.put(EEPROM_ADDR_END_G,     endG);
+  EEPROM.put(EEPROM_ADDR_END_B,     endB);
+  EEPROM.put(EEPROM_ADDR_END_VALID, (uint8_t)0x01);
+
+  digitalWrite(LED_PIN, LOW);
+  Serial.print(F("[REC] End color: R="));
+  Serial.print(endR);
+  Serial.print(F(" G=")); Serial.print(endG);
+  Serial.print(F(" B=")); Serial.println(endB);
+
+  Serial.println(F("\n[AUTO] Starting maze in 5 seconds..."));
+  Serial.println(F("       Place bot at maze entrance!"));
+  // Blink LED during countdown
+  for (int i = 0; i < 25; i++) {
+    digitalWrite(LED_PIN, (i % 2 == 0) ? HIGH : LOW);
+    delay(200);  // 25 × 200ms = 5000ms
+  }
+  digitalWrite(LED_PIN, LOW);
+
+  isRunningSLRB = true;
+  Serial.println(F("[GO] Maze solving STARTED! Send P to pause."));
 }
 
 // ============================================================
@@ -153,6 +197,12 @@ void loop() {
     String cmd = Serial.readStringUntil('\n');
     cmd.trim();
     if (cmd.length() > 0) processCommand(cmd);
+  }
+
+  // Celebration spin
+  if (celebrating) {
+    turnRight(300);
+    return;
   }
 
   // SLRB navigation
@@ -172,6 +222,16 @@ void loop() {
 //  SLRB NAVIGATION  (Straight → Left → Right → Back)
 // ============================================================
 void navigate() {
+  // Check end color while running
+  if (endColorValid && endColorSeen()) {
+    stopMotors();
+    isRunningSLRB = false;
+    celebrating = true;
+    Serial.println(F("[DONE] End color found! Celebrating!"));
+    Serial.println(F("       Send P to stop."));
+    return;
+  }
+
   float frontDist = readFront();
   bool  wF = (frontDist < WALL_THRESHOLD);
 
@@ -194,6 +254,16 @@ void navigate() {
 }
 
 // ============================================================
+//  END COLOR DETECTION
+// ============================================================
+bool endColorSeen() {
+  int r = readRed(), g = readGreen(), b = readBlue();
+  return (abs(r - endR) < COLOR_TOL &&
+          abs(g - endG) < COLOR_TOL &&
+          abs(b - endB) < COLOR_TOL);
+}
+
+// ============================================================
 //  CAUTION FORWARD
 //  Moves forward for `ms` ms, stops early if front < wallStop
 // ============================================================
@@ -202,7 +272,7 @@ void cautionForward(int ms) {
   unsigned long start = millis();
   while (millis() - start < (unsigned long)ms) {
     float fd = readFront();
-    if (fd < wallStop || fd > 200.0) break;  // wall close OR sensor timeout
+    if (fd < wallStop || fd > 200.0) break;
     delay(10);
   }
   stopMotors();
@@ -254,6 +324,7 @@ void processCommand(String cmd) {
   // ── G: Start SLRB navigation ──
   if (cmd == "G" || cmd == "g") {
     isRunningSLRB   = true;
+    celebrating     = false;
     sensorStreaming = false;
     Serial.println(F("[GO] SLRB navigation STARTED. Send P to stop."));
     return;
@@ -270,10 +341,11 @@ void processCommand(String cmd) {
   // ── P: Pause all ──
   if (cmd == "P" || cmd == "p") {
     sensorStreaming = false;
-    if (isRunningSLRB) {
+    if (isRunningSLRB || celebrating) {
       isRunningSLRB = false;
+      celebrating   = false;
       stopMotors();
-      Serial.println(F("[OK] SLRB navigation STOPPED."));
+      Serial.println(F("[OK] STOPPED. Send G to restart."));
     } else {
       Serial.println(F("[OK] Streaming PAUSED."));
     }
@@ -295,6 +367,7 @@ void processCommand(String cmd) {
   // ── E: Erase EEPROM ──
   if (cmd == "E") {
     EEPROM.put(EEPROM_ADDR_MAGIC, (uint8_t)0xFF);
+    EEPROM.put(EEPROM_ADDR_END_VALID, (uint8_t)0x00);
     leftBaseSpeed   = DEFAULT_LEFT_BASE_SPEED;
     rightBaseSpeed  = DEFAULT_RIGHT_BASE_SPEED;
     turnL_ms        = DEFAULT_TURN_90_DELAY;
@@ -303,6 +376,7 @@ void processCommand(String cmd) {
     delayBeforeTurn = DEFAULT_DELAY_BEFORE_TURN;
     delayAfterTurn  = DEFAULT_DELAY_AFTER_TURN;
     wallStop        = DEF_WALL_STOP;
+    endColorValid   = false;
     Serial.println(F("[OK] EEPROM erased! Defaults restored."));
     printAllValues();
     return;
@@ -482,6 +556,13 @@ void printAllValues() {
   Serial.print(F("  delayBefore  = ")); Serial.print(delayBeforeTurn); Serial.println(F("ms"));
   Serial.print(F("  delayAfter   = ")); Serial.print(delayAfterTurn);  Serial.println(F("ms"));
   Serial.print(F("  wallStop     = ")); Serial.print(wallStop, 1); Serial.println(F("cm"));
+  if (endColorValid) {
+    Serial.print(F("  endColor     = R:")); Serial.print(endR);
+    Serial.print(F(" G:")); Serial.print(endG);
+    Serial.print(F(" B:")); Serial.println(endB);
+  } else {
+    Serial.println(F("  endColor     = [NOT SET]"));
+  }
   uint8_t magic; EEPROM.get(EEPROM_ADDR_MAGIC, magic);
   Serial.println(magic == EEPROM_MAGIC_BYTE ? F("  [EEPROM: SAVED]") : F("  [EEPROM: DEFAULTS]"));
   Serial.println(F("=========================="));
@@ -492,6 +573,7 @@ void printAllValues() {
 // ============================================================
 void printHelp() {
   Serial.println(F("\n====== COMMANDS ======"));
+  Serial.println(F(" AUTO: Power on → 5s → Record color → 5s → Go"));
   Serial.println(F(" RUN:"));
   Serial.println(F("  G       Start SLRB navigation"));
   Serial.println(F("  P       Stop / pause all"));
